@@ -768,6 +768,11 @@ class MainActivity : ComponentActivity() {
         MotionSensorManager.refreshDisplayRotation(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        FloatingGpsService.resumeInterruptedOverlay(this)
+    }
+
     override fun onStop() {
         super.onStop()
         viewModel.stopMotionSensors()

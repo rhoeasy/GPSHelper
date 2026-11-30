@@ -11,7 +11,11 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Looper
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.test.core.app.ApplicationProvider
+import com.example.MainActivity
 import com.example.gps.GpsRepository
 import com.example.gps.GpsFixStatus
 import com.example.gps.SpeedUnit
@@ -28,8 +32,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowSettings
 import org.robolectric.shadows.ShadowToast
+import org.robolectric.shadows.ShadowWindowManagerImpl
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -98,6 +105,49 @@ class FloatingGpsServiceTest {
         assertEquals(Service.START_NOT_STICKY, restarted.onStartCommand(null, 0, 1))
         assertTrue(shadowOf(restarted).isStoppedBySelf)
         assertFalse(GpsRepository.isOverlayRunning.value)
+    }
+
+    @Test
+    fun reopeningTheActivityRestoresAnOverlayAfterAndroidRejectsTheStickyStart() {
+        val first = createService()
+        assertEquals(Service.START_STICKY, call(first, FloatingGpsService.ACTION_START))
+        controller?.destroy()
+        val rejected = createService()
+        shadowOf(rejected).setThrowInStartForeground(SecurityException("Foreground promotion not allowed now"))
+        assertEquals(Service.START_NOT_STICKY, rejected.onStartCommand(null, 0, 1))
+        controller?.destroy()
+        controller = null
+
+        val activity = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val restore = try {
+            shadowOf(app).nextStartedService
+                ?: throw AssertionError("The resumed Activity did not request the interrupted overlay")
+        } finally {
+            activity.pause().stop().destroy()
+        }
+        assertEquals(FloatingGpsService::class.java.name, restore.component?.className)
+
+        val resumed = createService()
+        assertEquals(Service.START_STICKY, resumed.onStartCommand(restore, 0, 1))
+        assertTrue(GpsRepository.isOverlayRunning.value)
+        publishFix(speed = 2f, altitude = 125.0)
+        assertEquals("7.2", GpsRepository.gpsData.value.formattedSpeedValue(SpeedUnit.KMH))
+    }
+
+    @Test
+    @Config(shadows = [RejectOnceOverlayWindowManager::class])
+    fun aTemporaryWindowAttachFailureRecoversWithoutOpeningTheActivity() {
+        assertEquals(Service.START_STICKY, call(createService(), FloatingGpsService.ACTION_START))
+        controller?.destroy()
+        val restarting = createService()
+        RejectOnceOverlayWindowManager.rejectNextOverlay = true
+
+        assertEquals(Service.START_STICKY, restarting.onStartCommand(null, 0, 1))
+        assertFalse(GpsRepository.isOverlayRunning.value)
+        mainLooper.idleFor(Duration.ofSeconds(5))
+        assertTrue(GpsRepository.isOverlayRunning.value)
+        publishFix(speed = 2f, altitude = 125.0)
+        assertEquals("7.2", GpsRepository.gpsData.value.formattedSpeedValue(SpeedUnit.KMH))
     }
 
     @Test
@@ -229,5 +279,21 @@ class FloatingGpsServiceTest {
             elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
         })
         mainLooper.idle()
+    }
+}
+
+@Implements(className = "android.view.WindowManagerImpl", isInAndroidSdk = false)
+class RejectOnceOverlayWindowManager : ShadowWindowManagerImpl() {
+    @Implementation
+    override fun addView(view: View, layoutParams: ViewGroup.LayoutParams) {
+        if (rejectNextOverlay && (layoutParams as? WindowManager.LayoutParams)?.type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
+            rejectNextOverlay = false
+            throw WindowManager.BadTokenException("Overlay window isn't ready yet")
+        }
+        super.addView(view, layoutParams)
+    }
+
+    companion object {
+        var rejectNextOverlay = false
     }
 }

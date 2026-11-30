@@ -54,6 +54,7 @@ class FloatingGpsService : Service() {
 
     private var notificationManager: NotificationManager? = null
     private var overlayController: OverlayWindowController? = null
+    private var overlayAttachRetry: Job? = null
     private var telemetryJob: Job? = null
     private var locationWatchdog: Job? = null
     private var lastNotificationUpdateMs = 0L
@@ -72,17 +73,20 @@ class FloatingGpsService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null) {
+        if (intent == null || intent.action == ACTION_RESUME_INTERRUPTED_OVERLAY) {
             // Only restore an overlay that was active. A killed process has no in-memory recording to resume.
-            val restore = overlaySessionPrefs(this).getBoolean(KEY_RESTORE_OVERLAY, false)
-            Log.i(TAG, "System recreated service; restore overlay=$restore")
+            val session = overlaySessionPrefs(this)
+            val restore = session.getBoolean(KEY_RESTORE_OVERLAY, false) &&
+                (intent == null || session.getBoolean(KEY_RESTORE_PENDING, false))
+            Log.i(TAG, "Overlay recovery requested; restore overlay=$restore")
             if (restore) return showOverlay(reportFailure = false)
+            if (overlayController != null || overlayAttachRetry != null || isRecordingKeepAlive) return START_STICKY
             stopSelf()
             return START_NOT_STICKY
         }
         when (intent.action) {
             ACTION_STOP, ACTION_HIDE_OVERLAY -> {
-                overlaySessionPrefs(this).edit().remove(KEY_RESTORE_OVERLAY).apply()
+                clearOverlaySession(this)
                 detachOverlay()
                 if (!isRecordingKeepAlive) {
                     stopSelf()
@@ -94,7 +98,7 @@ class FloatingGpsService : Service() {
 
             ACTION_STOP_RECORDING_KEEPALIVE -> {
                 isRecordingKeepAlive = false
-                if (overlayController == null) {
+                if (overlayController == null && overlayAttachRetry == null) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -119,14 +123,14 @@ class FloatingGpsService : Service() {
 
             ACTION_START -> return showOverlay(reportFailure = true)
             else -> {
-                if (overlayController != null || isRecordingKeepAlive) return START_STICKY
+                if (overlayController != null || overlayAttachRetry != null || isRecordingKeepAlive) return START_STICKY
                 stopSelf()
                 return START_NOT_STICKY
             }
         }
     }
 
-    private fun showOverlay(reportFailure: Boolean): Int {
+    private fun showOverlay(reportFailure: Boolean, allowAttachRetry: Boolean = !reportFailure): Int {
         if (!Settings.canDrawOverlays(this) || !GpsRepository.hasLocationPermission(this)) {
             Log.w(TAG, "Cannot show overlay: missing overlay or location permission")
             return overlayStartFailed(reportFailure)
@@ -144,9 +148,23 @@ class FloatingGpsService : Service() {
                 themeModeFlow = GpsRepository.themeMode,
                 themePaletteFlow = GpsRepository.themePalette
             )
-            if (!controller.attach()) return overlayStartFailed(reportFailure)
+            if (!controller.attach()) {
+                if (!allowAttachRetry) return overlayStartFailed(reportFailure)
+                if (overlayAttachRetry == null) {
+                    overlayAttachRetry = serviceScope.launch {
+                        delay(2_000L)
+                        overlayAttachRetry = null
+                        if (overlaySessionPrefs(this@FloatingGpsService).getBoolean(KEY_RESTORE_OVERLAY, false)) {
+                            showOverlay(reportFailure = false, allowAttachRetry = false)
+                        }
+                    }
+                }
+                return START_STICKY
+            }
+            overlayAttachRetry?.cancel()
+            overlayAttachRetry = null
             overlayController = controller
-            overlaySessionPrefs(this).edit().putBoolean(KEY_RESTORE_OVERLAY, true).apply()
+            overlaySessionPrefs(this).edit().putBoolean(KEY_RESTORE_OVERLAY, true).remove(KEY_RESTORE_PENDING).apply()
             GpsRepository.setOverlayRunning(true)
             Log.i(TAG, "Overlay attached to foreground location service")
         }
@@ -155,7 +173,12 @@ class FloatingGpsService : Service() {
     }
 
     private fun overlayStartFailed(reportFailure: Boolean): Int {
-        overlaySessionPrefs(this).edit().remove(KEY_RESTORE_OVERLAY).apply()
+        if (reportFailure) {
+            clearOverlaySession(this)
+        } else {
+            // Android can reject a background start even though the previous overlay session was valid.
+            overlaySessionPrefs(this).edit().putBoolean(KEY_RESTORE_PENDING, true).apply()
+        }
         detachOverlay()
         if (reportFailure) Toast.makeText(this, R.string.toast_overlay_start_failed, Toast.LENGTH_LONG).show()
         if (isRecordingKeepAlive) return START_STICKY
@@ -202,6 +225,8 @@ class FloatingGpsService : Service() {
     }
 
     private fun detachOverlay() {
+        overlayAttachRetry?.cancel()
+        overlayAttachRetry = null
         overlayController?.detach()
         overlayController = null
         GpsRepository.setOverlayRunning(false)
@@ -361,26 +386,43 @@ class FloatingGpsService : Service() {
         private const val NOTIFICATION_ID = 1042
         private const val NOTIFICATION_THROTTLE_MS = 1_000L
         private const val KEY_RESTORE_OVERLAY = "restore_overlay"
+        private const val KEY_RESTORE_PENDING = "restore_pending"
         private fun overlaySessionPrefs(context: Context) =
             context.getSharedPreferences("gps_overlay_session", Context.MODE_PRIVATE)
 
         const val ACTION_START = "com.example.overlay.ACTION_START"
+        private const val ACTION_RESUME_INTERRUPTED_OVERLAY = "com.example.overlay.ACTION_RESUME_INTERRUPTED_OVERLAY"
         const val ACTION_STOP = "com.example.overlay.ACTION_STOP"
         const val ACTION_HIDE_OVERLAY = "com.example.overlay.ACTION_HIDE_OVERLAY"
         const val ACTION_START_RECORDING_KEEPALIVE = "com.example.overlay.ACTION_START_RECORDING_KEEPALIVE"
         const val ACTION_STOP_RECORDING_KEEPALIVE = "com.example.overlay.ACTION_STOP_RECORDING_KEEPALIVE"
 
-        fun start(context: Context): Boolean {
+        fun start(context: Context): Boolean = requestStart(context, ACTION_START)
+
+        fun resumeInterruptedOverlay(context: Context) {
+            val session = overlaySessionPrefs(context)
+            if (!session.getBoolean(KEY_RESTORE_OVERLAY, false) || !session.getBoolean(KEY_RESTORE_PENDING, false)) return
+            if (GpsRepository.isOverlayRunning.value || !Settings.canDrawOverlays(context) ||
+                !GpsRepository.hasLocationPermission(context)
+            ) return
+            requestStart(context, ACTION_RESUME_INTERRUPTED_OVERLAY)
+        }
+
+        private fun requestStart(context: Context, action: String): Boolean {
             val intent = Intent(context, FloatingGpsService::class.java).apply {
-                action = ACTION_START
+                this.action = action
             }
             return runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure { Log.w(TAG, "Could not request foreground overlay", it) }
                 .getOrNull() != null
         }
 
+        private fun clearOverlaySession(context: Context) {
+            overlaySessionPrefs(context).edit().remove(KEY_RESTORE_OVERLAY).remove(KEY_RESTORE_PENDING).apply()
+        }
+
         fun stop(context: Context) {
-            overlaySessionPrefs(context).edit().remove(KEY_RESTORE_OVERLAY).apply()
+            clearOverlaySession(context)
             val intent = Intent(context, FloatingGpsService::class.java).apply {
                 action = ACTION_HIDE_OVERLAY
             }
