@@ -40,7 +40,7 @@ internal fun rideTimerRefreshDelayMs(elapsedMs: Long?, intervalMinutes: Int, sho
 }
 
 internal enum class OverlayGpsSignal(val bars: Int = 0) {
-    NO_PERMISSION, DISABLED, SEARCHING, FUSED, LOCKED, WEAK(1), FAIR(2), GOOD(3)
+    NO_PERMISSION, DISABLED, SEARCHING, FUSED(1), LOCKED(1), WEAK(1), FAIR(2), GOOD(3)
 }
 
 internal fun overlayGpsSignal(gps: GpsData): OverlayGpsSignal = when (gps.fixStatus) {

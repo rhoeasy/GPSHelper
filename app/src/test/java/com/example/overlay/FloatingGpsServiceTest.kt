@@ -13,6 +13,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import com.example.gps.GpsRepository
+import com.example.gps.GpsFixStatus
 import com.example.gps.SpeedUnit
 import java.time.Duration
 import org.junit.After
@@ -44,6 +45,7 @@ class FloatingGpsServiceTest {
         ShadowSettings.setCanDrawOverlays(true)
         location.setLocationEnabled(true)
         location.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        location.setProviderEnabled(LocationManager.FUSED_PROVIDER, true)
     }
 
     @After
@@ -153,6 +155,46 @@ class FloatingGpsServiceTest {
     }
 
     @Test
+    fun speedlessFusedFixesDoNotPreventNativeGpsRecoveryAfterLeavingTheActivity() {
+        GpsRepository.startTracking(app, "visible_activity")
+        publishFix(speed = 2f, altitude = 120.0)
+        assertEquals("7.2", GpsRepository.gpsData.value.formattedSpeedValue(SpeedUnit.KMH))
+
+        val service = createService()
+        assertEquals(Service.START_STICKY, call(service, FloatingGpsService.ACTION_START))
+        GpsRepository.stopTracking("visible_activity")
+        val manager = app.getSystemService(LocationManager::class.java)
+        location.getLocationUpdateListeners(LocationManager.GPS_PROVIDER).forEach(manager::removeUpdates)
+
+        repeat(9) { publishFix(speed = null, altitude = 120.0, provider = LocationManager.FUSED_PROVIDER) }
+        assertEquals(GpsFixStatus.FUSED_FALLBACK, GpsRepository.gpsData.value.fixStatus)
+        assertEquals("--", GpsRepository.gpsData.value.formattedSpeedValue(SpeedUnit.KMH))
+        assertTrue(notificationText().contains("速度不可用"))
+        assertFalse(notificationText().contains("定位中断"))
+        assertTrue(GpsRepository.isOverlayRunning.value)
+
+        repeat(18) { publishFix(speed = null, altitude = 120.0, provider = LocationManager.FUSED_PROVIDER) }
+        assertTrue(location.getLocationUpdateListeners(LocationManager.GPS_PROVIDER).isNotEmpty())
+        publishFix(speed = 2f, altitude = 120.0)
+        assertEquals(GpsFixStatus.LOCKED, GpsRepository.gpsData.value.fixStatus)
+        assertEquals("7.2", GpsRepository.gpsData.value.formattedSpeedValue(SpeedUnit.KMH))
+    }
+
+    @Test
+    fun fullOutageCanRecoverDuringTheNativeOnlyRetryCooldown() {
+        val service = createService()
+        assertEquals(Service.START_STICKY, call(service, FloatingGpsService.ACTION_START))
+        val manager = app.getSystemService(LocationManager::class.java)
+        location.getLocationUpdateListeners(LocationManager.GPS_PROVIDER).forEach(manager::removeUpdates)
+        repeat(25) { publishFix(speed = null, altitude = 120.0, provider = LocationManager.FUSED_PROVIDER) }
+        assertTrue(location.getLocationUpdateListeners(LocationManager.GPS_PROVIDER).isNotEmpty())
+
+        location.getLocationUpdateListeners(LocationManager.FUSED_PROVIDER).forEach(manager::removeUpdates)
+        mainLooper.idleFor(Duration.ofSeconds(25))
+        assertTrue(location.getLocationUpdateListeners(LocationManager.FUSED_PROVIDER).isNotEmpty())
+    }
+
+    @Test
     fun foregroundStartRejectionReportsFailureAndNeverRegistersForLocation() {
         val service = createService()
         shadowOf(service).setThrowInStartForeground(SecurityException("Service cannot enter the foreground"))
@@ -174,15 +216,15 @@ class FloatingGpsServiceTest {
     private fun call(service: FloatingGpsService, action: String): Int =
         service.onStartCommand(Intent(app, FloatingGpsService::class.java).setAction(action), 0, 1)
 
-    private fun publishFix(speed: Float, altitude: Double) {
+    private fun publishFix(speed: Float?, altitude: Double, provider: String = LocationManager.GPS_PROVIDER) {
         mainLooper.idleFor(Duration.ofSeconds(1))
-        location.simulateLocation(Location(LocationManager.GPS_PROVIDER).apply {
+        location.simulateLocation(Location(provider).apply {
             latitude = 31.23
             longitude = 121.47
             accuracy = 4f
             verticalAccuracyMeters = 6f
             this.altitude = altitude
-            this.speed = speed
+            if (speed != null) this.speed = speed
             time = System.currentTimeMillis()
             elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
         })

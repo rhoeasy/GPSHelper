@@ -333,8 +333,11 @@ class FloatingGpsService : Service() {
             val dur = TrackFormatters.formatDuration(recording.elapsedMs)
             "${recording.mode.labelZh} $dist · $dur · $locationStatus$altStr"
         } else {
-            val speed = gpsData.speedMps?.takeIf { gpsData.hasFix }
-                ?.let { " · ${gpsData.formattedSpeedCompact(GpsRepository.speedUnit.value)}" }.orEmpty()
+            val speed = when {
+                !gpsData.hasFix -> ""
+                gpsData.speedMps == null -> " · ${getString(R.string.notification_speed_unavailable)}"
+                else -> " · ${gpsData.formattedSpeedCompact(GpsRepository.speedUnit.value)}"
+            }
             "$locationStatus$speed$altStr"
         }
 

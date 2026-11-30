@@ -135,6 +135,9 @@ fun OverlayWindow(
         }
 
         val speedValueStr = gpsData.formattedSpeedValue(speedUnit)
+        val speedCaption = if (gpsData.hasFix && gpsData.speedMps == null) {
+            stringResource(R.string.overlay_speed_unavailable)
+        } else speedUnit.label
         val altText = gpsData.formattedAltitude()
         val liveGText = String.format(Locale.US, "%.2fG", gForceData.totalG)
         val peakGText = String.format(Locale.US, "%.2fG", gForceData.peakG)
@@ -221,7 +224,7 @@ fun OverlayWindow(
                                             maxLines = 1
                                         )
                                         Text(
-                                            text = speedUnit.label,
+                                            text = speedCaption,
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = (10.5f * fs).sp
                                             ),
@@ -332,7 +335,7 @@ fun OverlayWindow(
                                                 maxLines = 1
                                             )
                                             Text(
-                                                text = speedUnit.label,
+                                                text = speedCaption,
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontSize = (11.5f * fs).sp,
                                                     fontWeight = FontWeight.Medium
@@ -530,10 +533,12 @@ private fun OverlayStatusRow(
                 horizontalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 for (bar in 1..3) {
+                    val lit = bar <= signal.bars
                     Box(
                         Modifier
                             .size(width = (2.5f * scale).dp, height = ((3 + 2 * bar) * scale).dp)
-                            .background(if (bar <= signal.bars) signalColor else cs.outlineVariant)
+                            .background(if (lit) signalColor else cs.outlineVariant)
+                            .then(if (lit) Modifier.testTag("overlay_gps_lit_bar") else Modifier)
                     )
                 }
             }

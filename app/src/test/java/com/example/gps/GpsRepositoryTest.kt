@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
 import android.os.SystemClock
@@ -21,6 +22,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowLocationManager
 import org.robolectric.shadows.ShadowSystemClock
 
@@ -132,6 +135,42 @@ class GpsRepositoryTest {
     }
 
     @Test
+    fun `native speed can recover a speedless fused fix without rewinding the position clock`() {
+        publish(provider = LocationManager.FUSED_PROVIDER)
+        val fixTime = GpsRepository.gpsData.value.lastUpdateElapsedRealtimeMs
+        assertReadings("--", "--")
+
+        publish(speedMps = 2f, ageMs = 500)
+        assertEquals(fixTime, GpsRepository.gpsData.value.lastUpdateElapsedRealtimeMs)
+        assertNull(GpsRepository.gpsData.value.fixSpeedMps)
+        assertReadings("7.2", "--")
+
+        repeat(7) {
+            advanceSeconds(1)
+            publish(provider = LocationManager.FUSED_PROVIDER)
+        }
+        assertReadings("7.2", "--")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertTrue(GpsRepository.gpsData.value.hasFix)
+        assertReadings("--", "--")
+    }
+
+    @Test
+    fun `a fresh native fix older than the published fallback still counts as a native update`() {
+        publish(provider = LocationManager.FUSED_PROVIDER, speedMps = 7f)
+        val fallbackTimestamp = GpsRepository.gpsData.value.lastUpdateElapsedRealtimeMs
+        publish(speedMps = 8f, ageMs = 500)
+        assertEquals(fallbackTimestamp, GpsRepository.gpsData.value.lastUpdateElapsedRealtimeMs)
+
+        advanceSeconds(1)
+        publish(provider = LocationManager.FUSED_PROVIDER)
+        assertEquals(fallbackTimestamp, GpsRepository.gpsData.value.lastUpdateElapsedRealtimeMs)
+        publish(speedMps = 9f)
+        assertEquals(GpsFixStatus.LOCKED, GpsRepository.gpsData.value.fixStatus)
+        assertEquals("32.4", GpsRepository.gpsData.value.formattedSpeedValue(SpeedUnit.KMH))
+    }
+
+    @Test
     fun `live altitude rejects an isolated jump but follows a sustained climb`() {
         publish(altitudeM = 120.0)
         assertReadings("--", "120 m")
@@ -204,6 +243,16 @@ class GpsRepositoryTest {
     }
 
     @Test
+    @Config(shadows = [RejectFusedLocationSubscription::class])
+    fun `network coordinates remain available when the fused subscription fails`() {
+        locationManager.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+        publish(provider = LocationManager.NETWORK_PROVIDER)
+        assertTrue(GpsRepository.gpsData.value.hasFix)
+        assertEquals("31.230000, 121.470000", GpsRepository.gpsData.value.formattedCoordinates())
+        assertReadings("--", "--")
+    }
+
+    @Test
     fun `altitude recovery after a gap does not invent a climb`() {
         publish(altitudeM = 120.0, verticalAccuracyM = 6f)
         repeat(8) {
@@ -247,5 +296,18 @@ class GpsRepositoryTest {
         val data = GpsRepository.gpsData.value
         assertEquals(speed, data.formattedSpeedValue(SpeedUnit.KMH))
         assertEquals(altitude, data.formattedAltitude())
+    }
+}
+
+@Implements(LocationManager::class)
+class RejectFusedLocationSubscription : ShadowLocationManager() {
+    @Implementation
+    override fun requestLocationUpdates(
+        provider: String, minTime: Long, minDistance: Float, listener: LocationListener, looper: Looper?
+    ) {
+        if (provider == LocationManager.FUSED_PROVIDER) {
+            throw IllegalArgumentException("Fused location subscription unavailable")
+        }
+        super.requestLocationUpdates(provider, minTime, minDistance, listener, looper)
     }
 }

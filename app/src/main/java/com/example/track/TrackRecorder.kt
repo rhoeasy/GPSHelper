@@ -327,7 +327,7 @@ object TrackRecorder {
                 if (isKart) breakKartingTimingLocked()
             }
             lastFixElapsedMs = data.lastUpdateElapsedRealtimeMs
-            val speed = (data.speedMps ?: 0f).coerceAtLeast(0f)
+            val speed = (data.fixSpeedMps ?: 0f).coerceAtLeast(0f)
             val prevLat = lastLat
             val prevLng = lastLng
 
@@ -393,7 +393,7 @@ object TrackRecorder {
                     verticalVibrationG = vibrationG,
                     fixElapsedMs = data.lastUpdateElapsedRealtimeMs.takeIf { isKart },
                     timingBreakBefore = kartingBreakBeforeNext.takeIf { isKart },
-                    speedUsable = data.speedMps != null
+                    speedUsable = data.fixSpeedMps != null
                 )
             if (isKart) {
                 kartingTiming?.addPoint(recordedPoints.size, point)

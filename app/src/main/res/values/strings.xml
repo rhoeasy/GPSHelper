@@ -488,6 +488,8 @@
     <string name="notification_waiting_fix">正在搜索卫星信号…</string>
     <string name="notification_gps_locked">GPS 已定位</string>
     <string name="notification_gps_stale">定位中断（%1$d 秒未收到新数据）</string>
+    <string name="notification_speed_unavailable">速度不可用</string>
+    <string name="overlay_speed_unavailable">无速度</string>
 
     <!-- Telemetry Detail Screens (Altitude / Compass / Satellites) -->
     <string name="detail_back_dashboard_cd">返回仪表盘</string>

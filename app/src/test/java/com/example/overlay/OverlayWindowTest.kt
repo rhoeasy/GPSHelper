@@ -117,6 +117,27 @@ class OverlayWindowTest {
         lean.assertDoesNotExist()
     }
 
+    @Test
+    fun theOverlayDistinguishesAnActiveFixWithoutSpeedFromNoFix() {
+        val gps = mutableStateOf(GpsData(hasFix = true, fixStatus = GpsFixStatus.FUSED_FALLBACK))
+        composeRule.setContent {
+            OverlayWindow(
+                gForceData = GForceData(), gpsData = gps.value, speedUnit = SpeedUnit.KMH,
+                heartRateState = HeartRateState(), config = OverlayDisplayConfig(showRideTimer = false),
+                themeMode = ThemeMode.LIGHT, isMiniMode = true, onToggleMiniMode = {}
+            )
+        }
+
+        val missingSpeed = composeRule.onNodeWithText("无速度", useUnmergedTree = true)
+        missingSpeed.assertIsDisplayed()
+        composeRule.onNodeWithTag("overlay_gps_lit_bar", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.runOnIdle { gps.value = GpsData(hasFix = true, fixStatus = GpsFixStatus.LOCKED) }
+        composeRule.onNodeWithTag("overlay_gps_lit_bar", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.runOnIdle { gps.value = GpsData() }
+        missingSpeed.assertDoesNotExist()
+        composeRule.onNodeWithTag("overlay_gps_lit_bar", useUnmergedTree = true).assertDoesNotExist()
+    }
+
     private fun assertGpsStatus(description: String) {
         composeRule.onNodeWithTag("overlay_gps_status", useUnmergedTree = true)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, description))

@@ -45,7 +45,8 @@ data class GpsData(
     val lastUpdateElapsedRealtimeMs: Long = 0L,
     val smoothedAltitudeMeters: Double? = null,
     val verticalAccuracyMeters: Float? = null,
-    val acceptedAltitudeMeters: Double? = altitudeMeters
+    val acceptedAltitudeMeters: Double? = altitudeMeters,
+    val fixSpeedMps: Float? = speedMps // Speed measured with this position, for track recording.
 ) {
     val displayAltitudeMeters: Double?
         get() = if (hasFix) (smoothedAltitudeMeters ?: acceptedAltitudeMeters)?.takeIf { it.isFinite() } else null
