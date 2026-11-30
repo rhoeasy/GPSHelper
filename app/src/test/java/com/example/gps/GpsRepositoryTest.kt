@@ -6,10 +6,12 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
 import android.os.Looper
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -267,6 +269,14 @@ class GpsRepositoryTest {
         assertEquals(0.0, GpsRepository.altitudeTelemetry.value.elevationGainM, 0.1)
     }
 
+    @Test
+    fun `slight negative GNSS clock skew does not drop a valid GPS fix`() {
+        publish(speedMps = 6f, altitudeM = 110.0, ageMs = -250L)
+        assertTrue(GpsRepository.gpsData.value.hasFix)
+        assertEquals(GpsFixStatus.LOCKED, GpsRepository.gpsData.value.fixStatus)
+        assertReadings("21.6", "110 m")
+    }
+
     private fun publish(
         provider: String = LocationManager.GPS_PROVIDER,
         speedMps: Float? = null,
@@ -309,5 +319,15 @@ class RejectFusedLocationSubscription : ShadowLocationManager() {
             throw IllegalArgumentException("Fused location subscription unavailable")
         }
         super.requestLocationUpdates(provider, minTime, minDistance, listener, looper)
+    }
+
+    @Implementation
+    override fun requestLocationUpdates(
+        provider: String, locationRequest: LocationRequest, executor: Executor, listener: LocationListener
+    ) {
+        if (provider == LocationManager.FUSED_PROVIDER) {
+            throw IllegalArgumentException("Fused location subscription unavailable")
+        }
+        super.requestLocationUpdates(provider, locationRequest, executor, listener)
     }
 }

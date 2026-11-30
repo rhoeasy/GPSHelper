@@ -58,6 +58,11 @@
         </activity>
 
         <service
+            android:name=".gps.GpsForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
+        <service
             android:name=".overlay.FloatingGpsService"
             android:exported="false"
             android:foregroundServiceType="location" />

@@ -2,6 +2,7 @@ package com.example.gps
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Service
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -9,6 +10,7 @@ import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import java.util.concurrent.TimeUnit
 
 enum class OverlayScale(val factor: Float, val labelZh: String) {
@@ -91,6 +94,7 @@ object GpsRepository {
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_THEME_PALETTE = "theme_palette"
     private const val KEY_AUTO_FOCUS_ON_LAUNCH = "auto_focus_on_launch"
+    private const val KEY_BACKGROUND_GPS_KEEP_ALIVE = "background_gps_keep_alive"
     private const val KEY_OV_SHOW_SPEED = "overlay_show_speed"
     private const val KEY_OV_SHOW_GFORCE = "overlay_show_gforce"
     private const val KEY_OV_SHOW_ALTITUDE = "overlay_show_altitude"
@@ -120,15 +124,18 @@ object GpsRepository {
     private const val MIN_DISTANCE_M = 0f
     internal const val GPS_FRESHNESS_WINDOW_MS = 8_000L
     private const val GPS_PROVIDER_GRACE_MS = 3_000L
-    private const val RECONNECT_GAP_MS = 20_000L
-    private const val RECONNECT_INTERVAL_MS = 60_000L
+    private const val MAX_CLOCK_SKEW_MS = 2_000L
+    private const val RECONNECT_GAP_MS = 12_000L
+    private const val RECONNECT_INTERVAL_MS = 25_000L
 
     private val lock = Any()
     private val activeClients = mutableSetOf<String>()
+    private val foregroundServiceClients = mutableSetOf<String>()
 
     private var appContext: Context? = null
     private var locationManager: LocationManager? = null
     private var isListening = false
+    private var boundToForegroundService = false
     private var lastGpsFixElapsedMs: Long = 0L
     private var pendingFusedFix: Location? = null
     private data class SpeedSample(val elapsedMs: Long, val metersPerSecond: Float?)
@@ -142,6 +149,14 @@ object GpsRepository {
 
     private val _gpsData = MutableStateFlow(GpsData())
     val gpsData: StateFlow<GpsData> = _gpsData.asStateFlow()
+
+    private val _locationTelemetry = MutableStateFlow(LocationTelemetry())
+    val locationTelemetry: StateFlow<LocationTelemetry> = _locationTelemetry.asStateFlow()
+
+    private inline fun updateGpsData(transform: (GpsData) -> GpsData) {
+        val updated = _gpsData.updateAndGet(transform)
+        _locationTelemetry.value = updated.toLocationTelemetry()
+    }
 
     private val expireLocationFix = Runnable {
         synchronized(lock) {
@@ -174,6 +189,9 @@ object GpsRepository {
 
     private val _autoFocusOnLaunch = MutableStateFlow(false)
     val autoFocusOnLaunch: StateFlow<Boolean> = _autoFocusOnLaunch.asStateFlow()
+
+    private val _backgroundGpsKeepAlive = MutableStateFlow(true)
+    val backgroundGpsKeepAlive: StateFlow<Boolean> = _backgroundGpsKeepAlive.asStateFlow()
 
     private val _overlayConfig = MutableStateFlow(OverlayDisplayConfig())
     val overlayConfig: StateFlow<OverlayDisplayConfig> = _overlayConfig.asStateFlow()
@@ -217,6 +235,7 @@ object GpsRepository {
             _themePalette.value = runCatching { AppThemePalette.valueOf(savedPalette ?: AppThemePalette.GOOGLE_BLUE.name) }
                 .getOrDefault(AppThemePalette.GOOGLE_BLUE)
             _autoFocusOnLaunch.value = prefs.getBoolean(KEY_AUTO_FOCUS_ON_LAUNCH, false)
+            _backgroundGpsKeepAlive.value = prefs.getBoolean(KEY_BACKGROUND_GPS_KEEP_ALIVE, true)
 
             val savedScale = prefs.getString(KEY_OV_SCALE, OverlayScale.MEDIUM.name)
             val scaleEnum = runCatching { OverlayScale.valueOf(savedScale ?: OverlayScale.MEDIUM.name) }
@@ -312,6 +331,16 @@ object GpsRepository {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AUTO_FOCUS_ON_LAUNCH, enabled)
+            .apply()
+    }
+
+    fun setBackgroundGpsKeepAlive(context: Context, enabled: Boolean) {
+        ensurePrefsLoaded(context)
+        _backgroundGpsKeepAlive.value = enabled
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BACKGROUND_GPS_KEEP_ALIVE, enabled)
             .apply()
     }
 
@@ -487,14 +516,26 @@ object GpsRepository {
             val appCtx = context.applicationContext
             appContext = appCtx
             activeClients.add(clientId)
+            val isForegroundService = context is Service
+            if (isForegroundService) {
+                foregroundServiceClients.add(clientId)
+            }
 
             if (!hasLocationPermission(appCtx)) {
-                _gpsData.update { it.copy(fixStatus = GpsFixStatus.NO_PERMISSION) }
+                updateGpsData { it.copy(fixStatus = GpsFixStatus.NO_PERMISSION) }
                 return
             }
 
+            val bindContext = if (isForegroundService) context else appCtx
             if (!isListening) {
-                registerListenersLocked(appCtx)
+                registerListenersLocked(bindContext, isForegroundService)
+            } else if (isForegroundService && !boundToForegroundService) {
+                // Re-bind active subscriptions directly to the running foreground location Service
+                // so Android 12+ and OEM ROMs do not throttle updates once MainActivity goes to background.
+                Log.i(TAG, "Re-binding active location listeners to foreground location service ($clientId)")
+                locationManager?.let(::removeSubscriptionsLocked)
+                isListening = false
+                registerListenersLocked(bindContext, isForegroundService = true)
             } else {
                 refreshProviderStatusLocked()
             }
@@ -503,6 +544,10 @@ object GpsRepository {
 
     fun stopTracking(clientId: String) {
         synchronized(lock) {
+            foregroundServiceClients.remove(clientId)
+            if (foregroundServiceClients.isEmpty()) {
+                boundToForegroundService = false
+            }
             if (!activeClients.remove(clientId)) return
             if (activeClients.isEmpty()) {
                 unregisterListenersLocked()
@@ -513,7 +558,11 @@ object GpsRepository {
     }
 
     /** Called only by the running location foreground service. */
-    internal fun recoverForegroundTracking(context: Context, clientId: String) {
+    internal fun recoverForegroundTracking(
+        context: Context,
+        clientId: String,
+        force: Boolean = false
+    ) {
         synchronized(lock) {
             if (clientId !in activeClients) return
             expireStaleFixLocked()
@@ -522,30 +571,36 @@ object GpsRepository {
                 _gpsData.update { it.copy(fixStatus = GpsFixStatus.NO_PERMISSION) }
                 return
             }
-            val lm = locationManager ?: context.getSystemService(LocationManager::class.java) ?: return
+            val lm = (context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
+                ?: locationManager
+                ?: return
+            locationManager = lm
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !lm.isLocationEnabled) return
             val now = SystemClock.elapsedRealtime()
             val anyFixAgo = now - maxOf(subscriptionStartedMs, _gpsData.value.lastUpdateElapsedRealtimeMs)
             val nativeFixAgo = now - maxOf(subscriptionStartedMs, lastGpsFixElapsedMs)
-            val allStalled = anyFixAgo >= RECONNECT_GAP_MS
+            val allStalled = force || anyFixAgo >= RECONNECT_GAP_MS
             val nativeStalled = nativeFixAgo >= RECONNECT_GAP_MS && hasFineLocationPermission(context) &&
                 lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
             if (!allStalled && !nativeStalled) return
-            val lastAttempt = if (allStalled) lastFullReconnectMs else lastNativeReconnectMs
-            if (lastAttempt != null && now - lastAttempt < RECONNECT_INTERVAL_MS) return
+            if (!force) {
+                val lastAttempt = if (allStalled) lastFullReconnectMs else lastNativeReconnectMs
+                if (lastAttempt != null && now - lastAttempt < RECONNECT_INTERVAL_MS) return
+            }
 
             lastNativeReconnectMs = now
             if (allStalled) {
                 lastFullReconnectMs = now
-                Log.w(TAG, "Foreground location has no fresh fixes for ${anyFixAgo}ms; renewing provider subscriptions")
+                val reason = if (force) "forced foreground refresh" else "no fresh fixes for ${anyFixAgo}ms"
+                Log.w(TAG, "Foreground location renewing provider subscriptions ($reason)")
                 removeSubscriptionsLocked(lm)
                 isListening = false
-                registerListenersLocked(context)
+                registerListenersLocked(context, isForegroundService = context is Service)
             } else {
                 // Keep the live fallback subscribed while recovering native speed and altitude.
                 Log.w(TAG, "Native GPS stalled for ${nativeFixAgo}ms while fallback updates; renewing native GPS")
                 runCatching { lm.removeUpdates(gpsLocationListener) }
-                if (subscribeLocked(lm, LocationManager.GPS_PROVIDER, MIN_TIME_MS, gpsLocationListener)) {
+                if (subscribeLocked(context, lm, LocationManager.GPS_PROVIDER, MIN_TIME_MS, gpsLocationListener)) {
                     registerGnssCallbackLocked(context, lm)
                 }
             }
@@ -561,7 +616,7 @@ object GpsRepository {
                 if (isListening) {
                     unregisterListenersLocked()
                 }
-                _gpsData.update { it.copy(fixStatus = GpsFixStatus.NO_PERMISSION) }
+                updateGpsData { it.copy(fixStatus = GpsFixStatus.NO_PERMISSION) }
                 return
             }
 
@@ -579,7 +634,7 @@ object GpsRepository {
         if (status == GpsFixStatus.DISABLED) {
             handleGpsDisabledLocked()
         } else if (!_gpsData.value.hasFix) {
-            _gpsData.update { it.copy(fixStatus = status) }
+            updateGpsData { it.copy(fixStatus = status) }
         }
     }
 
@@ -622,7 +677,7 @@ object GpsRepository {
             fallbackSpeed = null
         }
         liveAltitudeFilter.reset()
-        _gpsData.update { current ->
+        updateGpsData { current ->
             current.copy(
                 hasFix = false,
                 latitude = null,
@@ -643,7 +698,7 @@ object GpsRepository {
     }
 
     @SuppressLint("MissingPermission")
-    private fun registerListenersLocked(context: Context) {
+    private fun registerListenersLocked(context: Context, isForegroundService: Boolean = false) {
         subscriptionStartedMs = SystemClock.elapsedRealtime()
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         if (lm == null) {
@@ -666,18 +721,41 @@ object GpsRepository {
         }
 
         val native = hasFineLocationPermission(context) &&
-            subscribeLocked(lm, LocationManager.GPS_PROVIDER, MIN_TIME_MS, gpsLocationListener)
+            subscribeLocked(context, lm, LocationManager.GPS_PROVIDER, MIN_TIME_MS, gpsLocationListener)
         val fused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            subscribeLocked(lm, LocationManager.FUSED_PROVIDER, 1_000L, fusedFallbackListener)
-        val fallback = fused || subscribeLocked(lm, LocationManager.NETWORK_PROVIDER, 1_000L, fusedFallbackListener)
+            subscribeLocked(context, lm, LocationManager.FUSED_PROVIDER, 1_000L, fusedFallbackListener)
+        val fallback = fused || subscribeLocked(context, lm, LocationManager.NETWORK_PROVIDER, 1_000L, fusedFallbackListener)
         isListening = native || fallback
+        boundToForegroundService = isListening && isForegroundService
         if (native) registerGnssCallbackLocked(context, lm)
-        Log.i(TAG, "Location subscriptions: native=$native fallback=$fallback; clients=$activeClients")
+        Log.i(
+            TAG,
+            "Location subscriptions: native=$native fallback=$fallback fgsBound=$boundToForegroundService; clients=$activeClients"
+        )
     }
 
     @SuppressLint("MissingPermission")
-    private fun subscribeLocked(lm: LocationManager, provider: String, interval: Long, listener: LocationListener): Boolean {
+    private fun subscribeLocked(
+        context: Context,
+        lm: LocationManager,
+        provider: String,
+        interval: Long,
+        listener: LocationListener
+    ): Boolean {
         if (provider !in lm.allProviders) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val highAccuracyAttempt = runCatching {
+                val request = LocationRequest.Builder(interval)
+                    .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                    .setMinUpdateIntervalMillis(interval)
+                    .setMinUpdateDistanceMeters(MIN_DISTANCE_M)
+                    .setMaxUpdateDelayMillis(0L)
+                    .build()
+                lm.requestLocationUpdates(provider, request, context.mainExecutor, listener)
+            }
+            if (highAccuracyAttempt.isSuccess) return true
+            Log.w(TAG, "High-accuracy LocationRequest failed for $provider, falling back to legacy API", highAccuracyAttempt.exceptionOrNull())
+        }
         return runCatching {
             lm.requestLocationUpdates(provider, interval, MIN_DISTANCE_M, listener, Looper.getMainLooper())
         }.onFailure { Log.w(TAG, "Failed to subscribe to $provider location", it) }.isSuccess
@@ -704,6 +782,7 @@ object GpsRepository {
         Log.i(TAG, "Location listeners removed; active clients: $activeClients")
         locationManager?.let(::removeSubscriptionsLocked)
         isListening = false
+        boundToForegroundService = false
         lastGpsFixElapsedMs = 0L
         pendingFusedFix = null
         mainHandler.removeCallbacks(promoteFusedFix)
@@ -753,18 +832,34 @@ object GpsRepository {
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
     }
 
-    private fun onLocationReceived(location: Location, isGpsPrimary: Boolean) {
-        synchronized(lock) {
-            if (!isListening) return
+    /**
+     * Ingests a high-accuracy location fix delivered by Google Play Services
+     * [com.google.android.gms.location.FusedLocationProviderClient] inside the Foreground Service.
+     */
+    internal fun onFusedLocationUpdate(location: Location) {
+        val isPrimary = location.provider == LocationManager.GPS_PROVIDER
+        onLocationReceived(location, isGpsPrimary = isPrimary, allowWhenClientActive = true)
+    }
 
-            // A delayed callback does not make its measurement fresh again.
+    private fun onLocationReceived(
+        location: Location,
+        isGpsPrimary: Boolean,
+        allowWhenClientActive: Boolean = false
+    ) {
+        synchronized(lock) {
+            if (!isListening && !(allowWhenClientActive && activeClients.isNotEmpty())) return
+
+            // A delayed callback does not make its measurement fresh again, while small negative
+            // HAL clock skew (a few ms ahead of elapsedRealtime) should not drop valid GNSS fixes.
             val fixElapsedMs = TimeUnit.NANOSECONDS.toMillis(location.elapsedRealtimeNanos)
             val now = SystemClock.elapsedRealtime()
-            val ageMs = now - fixElapsedMs
-            if (ageMs !in 0 until GPS_FRESHNESS_WINDOW_MS) return
-            recordSpeedLocked(location, isGpsPrimary, fixElapsedMs)
-            if (isGpsPrimary) lastGpsFixElapsedMs = maxOf(lastGpsFixElapsedMs, fixElapsedMs)
-            if (fixElapsedMs <= _gpsData.value.lastUpdateElapsedRealtimeMs) {
+            val rawAgeMs = now - fixElapsedMs
+            if (rawAgeMs < -MAX_CLOCK_SKEW_MS || rawAgeMs >= GPS_FRESHNESS_WINDOW_MS) return
+            val ageMs = rawAgeMs.coerceAtLeast(0L)
+            val clampedElapsedMs = fixElapsedMs.coerceAtMost(now)
+            recordSpeedLocked(location, isGpsPrimary, clampedElapsedMs)
+            if (isGpsPrimary) lastGpsFixElapsedMs = maxOf(lastGpsFixElapsedMs, clampedElapsedMs)
+            if (clampedElapsedMs <= _gpsData.value.lastUpdateElapsedRealtimeMs) {
                 refreshLiveSpeedLocked(now)
                 return
             }
@@ -782,7 +877,7 @@ object GpsRepository {
             if (pendingFusedFix?.let { it.elapsedRealtimeNanos <= location.elapsedRealtimeNanos } == true) {
                 pendingFusedFix = null
             }
-            publishFixLocked(location, isGpsPrimary, fixElapsedMs, ageMs)
+            publishFixLocked(location, isGpsPrimary, clampedElapsedMs, ageMs)
         }
     }
 
@@ -819,7 +914,7 @@ object GpsRepository {
     private fun refreshLiveSpeedLocked(now: Long) {
         if (!_gpsData.value.hasFix) return
         val speed = selectLiveSpeedLocked(now)
-        _gpsData.update { if (it.speedMps == speed) it else it.copy(speedMps = speed) }
+        updateGpsData { if (it.speedMps == speed) it else it.copy(speedMps = speed) }
     }
 
     private fun selectLiveSpeedLocked(now: Long): Float? {
@@ -855,7 +950,7 @@ object GpsRepository {
             null
         }
         val altitude = liveAltitudeFilter.update(newAltitude, vAcc, isGpsPrimary, fixElapsedMs)
-        _gpsData.update { current ->
+        updateGpsData { current ->
             val newAccuracy = if (location.hasAccuracy()) location.accuracy else null
             val newBearing = when {
                 location.hasBearing() && (location.bearing != 0f || (newSpeed ?: 0f) > 0.5f) -> location.bearing

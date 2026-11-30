@@ -256,6 +256,36 @@ class FloatingGpsServiceTest {
         assertFalse(GpsRepository.gpsData.value.hasFix)
     }
 
+    @Test
+    fun startingOverlayRebindsPreForegroundActivitySubscriptionAndMarksNotificationImmediate() {
+        GpsRepository.startTracking(app, "visible_activity")
+        publishFix(speed = 4f, altitude = 100.0)
+        assertTrue(GpsRepository.gpsData.value.hasFix)
+
+        val service = createService()
+        assertEquals(Service.START_STICKY, call(service, FloatingGpsService.ACTION_START))
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION, service.foregroundServiceType)
+        val notification = shadowOf(app.getSystemService(NotificationManager::class.java))
+            .allNotifications.single()
+        assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
+
+        // Existing fix is preserved across foreground re-bind, and updates continue after Activity stops.
+        assertTrue(GpsRepository.gpsData.value.hasFix)
+        GpsRepository.stopTracking("visible_activity")
+        publishFix(speed = 9f, altitude = 115.0)
+        assertEquals(GpsFixStatus.LOCKED, GpsRepository.gpsData.value.fixStatus)
+        assertEquals("32.4", GpsRepository.gpsData.value.formattedSpeedValue(SpeedUnit.KMH))
+
+        // Swiping the task from Recents triggers proactive listener recovery.
+        val manager = app.getSystemService(LocationManager::class.java)
+        location.getLocationUpdateListeners(LocationManager.GPS_PROVIDER).forEach(manager::removeUpdates)
+        assertTrue(location.getLocationUpdateListeners(LocationManager.GPS_PROVIDER).isEmpty())
+        service.onTaskRemoved(Intent(app, MainActivity::class.java))
+        assertTrue(location.getLocationUpdateListeners(LocationManager.GPS_PROVIDER).isNotEmpty())
+        publishFix(speed = 10f, altitude = 120.0)
+        assertEquals("36.0", GpsRepository.gpsData.value.formattedSpeedValue(SpeedUnit.KMH))
+    }
+
     private fun notificationText(): String = shadowOf(app.getSystemService(NotificationManager::class.java))
         .allNotifications.single().extras.getCharSequence(Notification.EXTRA_TEXT).toString()
 

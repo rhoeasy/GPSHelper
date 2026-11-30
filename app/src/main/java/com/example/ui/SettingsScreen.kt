@@ -115,6 +115,7 @@ fun SettingsScreen(
     themePalette: AppThemePalette,
     keepScreenOn: Boolean,
     autoFocusOnLaunch: Boolean,
+    backgroundGpsKeepAlive: Boolean = true,
     aiGatewayConfig: AiGatewayConfig,
     aiFetchedModels: List<String>,
     aiConnectionState: AiConnectionState,
@@ -131,6 +132,7 @@ fun SettingsScreen(
     onSelectThemePalette: (AppThemePalette) -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
     onToggleAutoFocusOnLaunch: (Boolean) -> Unit,
+    onToggleBackgroundGpsKeepAlive: (Boolean) -> Unit = {},
     onTestAndFetchAiModels: (baseUrl: String, apiKey: String, currentModelId: String) -> Unit,
     onCancelAiModelTest: () -> Unit,
     onSaveAiGatewayConfig: (baseUrl: String, apiKey: String, modelId: String) -> Unit,
@@ -237,13 +239,15 @@ fun SettingsScreen(
                                 speedUnit = speedUnit,
                                 keepScreenOn = keepScreenOn,
                                 autoFocusOnLaunch = autoFocusOnLaunch,
+                                backgroundGpsKeepAlive = backgroundGpsKeepAlive,
                                 onSelectThemePalette = onSelectThemePalette,
                                 onSelectThemeMode = onSelectThemeMode,
                                 onSelectSpeedUnit = onSelectSpeedUnit,
                                 dashboardSpeedStyle = dashboardSpeedStyle,
                                 onSelectDashboardSpeedStyle = onSelectDashboardSpeedStyle,
                                 onToggleKeepScreenOn = onToggleKeepScreenOn,
-                                onToggleAutoFocusOnLaunch = onToggleAutoFocusOnLaunch
+                                onToggleAutoFocusOnLaunch = onToggleAutoFocusOnLaunch,
+                                onToggleBackgroundGpsKeepAlive = onToggleBackgroundGpsKeepAlive
                             )
                         }
 

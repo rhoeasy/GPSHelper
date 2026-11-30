@@ -128,6 +128,7 @@ fun GpsHudAppShell(
     themeMode: ThemeMode,
     themePalette: AppThemePalette,
     autoFocusOnLaunch: Boolean,
+    backgroundGpsKeepAlive: Boolean = true,
     overlayConfig: OverlayDisplayConfig,
     safetyAlertConfig: SafetyAlertConfig,
     alertState: SafetyAlertState,
@@ -157,6 +158,7 @@ fun GpsHudAppShell(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectThemePalette: (AppThemePalette) -> Unit,
     onToggleAutoFocusOnLaunch: (Boolean) -> Unit,
+    onToggleBackgroundGpsKeepAlive: (Boolean) -> Unit = {},
     onUpdateOverlayConfig: ((OverlayDisplayConfig) -> OverlayDisplayConfig) -> Unit,
     onResetOverlayConfig: () -> Unit,
     onUpdateSafetyAlertConfig: ((SafetyAlertConfig) -> SafetyAlertConfig) -> Unit,
@@ -176,6 +178,7 @@ fun GpsHudAppShell(
     onRequestOverlayPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenLocationSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit = {},
     onToggleOverlay: () -> Unit,
     onOpenBlePicker: () -> Unit,
     onQuickReconnectBle: () -> Unit,
@@ -573,7 +576,8 @@ fun GpsHudAppShell(
                                             status = permissionStatus,
                                             onRequestLocation = onRequestLocationPermission,
                                             onRequestOverlay = onRequestOverlayPermission,
-                                            onRequestNotification = onRequestNotificationPermission
+                                            onRequestNotification = onRequestNotificationPermission,
+                                            onOpenBatterySettings = onOpenBatterySettings
                                         )
                                     }
 
@@ -706,7 +710,8 @@ fun GpsHudAppShell(
                                             status = permissionStatus,
                                             onRequestLocation = onRequestLocationPermission,
                                             onRequestOverlay = onRequestOverlayPermission,
-                                            onRequestNotification = onRequestNotificationPermission
+                                            onRequestNotification = onRequestNotificationPermission,
+                                            onOpenBatterySettings = onOpenBatterySettings
                                         )
                                     }
 
@@ -836,6 +841,7 @@ fun GpsHudAppShell(
                                     themePalette = themePalette,
                                     keepScreenOn = keepScreenOn,
                                     autoFocusOnLaunch = autoFocusOnLaunch,
+                                    backgroundGpsKeepAlive = backgroundGpsKeepAlive,
                                     aiGatewayConfig = aiGatewayConfig,
                                     aiFetchedModels = aiFetchedModels,
                                     aiConnectionState = aiConnectionState,
@@ -852,6 +858,7 @@ fun GpsHudAppShell(
                                     onSelectThemePalette = onSelectThemePalette,
                                     onToggleKeepScreenOn = onToggleKeepScreenOn,
                                     onToggleAutoFocusOnLaunch = onToggleAutoFocusOnLaunch,
+                                    onToggleBackgroundGpsKeepAlive = onToggleBackgroundGpsKeepAlive,
                                     onTestAndFetchAiModels = onTestAndFetchAiModels,
                                     onCancelAiModelTest = onCancelAiModelTest,
                                     onSaveAiGatewayConfig = onSaveAiGatewayConfig,

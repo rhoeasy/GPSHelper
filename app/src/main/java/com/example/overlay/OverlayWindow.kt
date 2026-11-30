@@ -69,7 +69,9 @@ import com.example.alert.SafetyAlertMonitor
 import com.example.alert.SafetyAlertState
 import com.example.ble.HeartRateState
 import com.example.gps.GpsData
+import com.example.gps.GpsForegroundService
 import com.example.gps.GpsRepository
+import com.example.gps.LocationTelemetry
 import com.example.gps.OverlayDisplayConfig
 import com.example.gps.SafetyAlertConfig
 import com.example.gps.SpeedUnit
@@ -734,7 +736,8 @@ class OverlayWindowController(
     private val overlayConfigFlow: StateFlow<OverlayDisplayConfig>,
     private val safetyAlertConfigFlow: StateFlow<SafetyAlertConfig>,
     private val themeModeFlow: StateFlow<ThemeMode>,
-    private val themePaletteFlow: StateFlow<AppThemePalette> = GpsRepository.themePalette
+    private val themePaletteFlow: StateFlow<AppThemePalette> = GpsRepository.themePalette,
+    private val telemetryFlow: StateFlow<LocationTelemetry> = GpsForegroundService.locationTelemetry
 ) : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -795,7 +798,19 @@ class OverlayWindowController(
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 val gForce by gForceFlow.collectAsStateWithLifecycle()
-                val gps by gpsFlow.collectAsStateWithLifecycle()
+                val rawGps by gpsFlow.collectAsStateWithLifecycle()
+                val telemetry by telemetryFlow.collectAsStateWithLifecycle()
+                val gps = if (telemetry.hasFix && telemetry.lastUpdateElapsedRealtimeMs >= rawGps.lastUpdateElapsedRealtimeMs) {
+                    rawGps.copy(
+                        hasFix = true,
+                        speedMps = telemetry.speedMps ?: rawGps.speedMps,
+                        altitudeMeters = telemetry.altitudeMeters ?: rawGps.altitudeMeters,
+                        bearingDegrees = telemetry.headingDegrees ?: rawGps.bearingDegrees,
+                        fixStatus = telemetry.fixStatus
+                    )
+                } else {
+                    rawGps
+                }
                 val speedUnit by speedUnitFlow.collectAsStateWithLifecycle()
                 val heartRate by heartRateFlow.collectAsStateWithLifecycle()
                 val overlayConfig by overlayConfigFlow.collectAsStateWithLifecycle()

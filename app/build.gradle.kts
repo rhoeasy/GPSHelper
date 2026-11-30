@@ -145,7 +145,7 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.commonmark.core)
   implementation(libs.commonmark.tables)
-  // implementation(libs.play.services.location)
+  implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

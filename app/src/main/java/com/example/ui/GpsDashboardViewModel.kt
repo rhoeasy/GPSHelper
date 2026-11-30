@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -27,7 +28,9 @@ import com.example.gps.DashboardSpeedStyle
 import com.example.gps.AltitudeTelemetry
 import com.example.gps.GnssSatelliteInfo
 import com.example.gps.GpsData
+import com.example.gps.GpsForegroundService
 import com.example.gps.GpsRepository
+import com.example.gps.LocationTelemetry
 import com.example.gps.OverlayDisplayConfig
 import com.example.gps.SafetyAlertConfig
 import com.example.gps.SpeedUnit
@@ -71,10 +74,14 @@ data class PermissionStatus(
     val hasAnyLocation: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val hasNotificationPermission: Boolean = true,
-    val requiresNotificationPermission: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val requiresNotificationPermission: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+    val isIgnoringBatteryOptimizations: Boolean = true
 ) {
     val hasMissingPermissions: Boolean
-        get() = !hasFineLocation || !hasOverlayPermission || (requiresNotificationPermission && !hasNotificationPermission)
+        get() = !hasFineLocation ||
+            !hasOverlayPermission ||
+            (requiresNotificationPermission && !hasNotificationPermission) ||
+            !isIgnoringBatteryOptimizations
 }
 
 class GpsDashboardViewModel(application: Application) : AndroidViewModel(application) {
@@ -83,6 +90,7 @@ class GpsDashboardViewModel(application: Application) : AndroidViewModel(applica
     private val gatewayWork = AiGatewayWork.get(application)
 
     val gpsData: StateFlow<GpsData> = GpsRepository.gpsData
+    val locationTelemetry: StateFlow<LocationTelemetry> = GpsForegroundService.locationTelemetry
     val satellites: StateFlow<List<GnssSatelliteInfo>> = GpsRepository.satellites
     val altitudeTelemetry: StateFlow<AltitudeTelemetry> = GpsRepository.altitudeTelemetry
     val accuracyTelemetry: StateFlow<AccuracyTelemetry> = GpsRepository.accuracyTelemetry
@@ -94,6 +102,7 @@ class GpsDashboardViewModel(application: Application) : AndroidViewModel(applica
     val themeMode: StateFlow<ThemeMode> = GpsRepository.themeMode
     val themePalette: StateFlow<AppThemePalette> = GpsRepository.themePalette
     val autoFocusOnLaunch: StateFlow<Boolean> = GpsRepository.autoFocusOnLaunch
+    val backgroundGpsKeepAlive: StateFlow<Boolean> = GpsRepository.backgroundGpsKeepAlive
     val overlayConfig: StateFlow<OverlayDisplayConfig> = GpsRepository.overlayConfig
     val safetyAlertConfig: StateFlow<SafetyAlertConfig> = GpsRepository.safetyAlertConfig
     val isOverlayRunning: StateFlow<Boolean> = GpsRepository.isOverlayRunning
@@ -201,6 +210,10 @@ class GpsDashboardViewModel(application: Application) : AndroidViewModel(applica
 
     fun setAutoFocusOnLaunch(enabled: Boolean) {
         GpsRepository.setAutoFocusOnLaunch(getApplication(), enabled)
+    }
+
+    fun setBackgroundGpsKeepAlive(enabled: Boolean) {
+        GpsRepository.setBackgroundGpsKeepAlive(getApplication(), enabled)
     }
 
     fun updateOverlayConfig(transform: (OverlayDisplayConfig) -> OverlayDisplayConfig): Boolean {
@@ -567,12 +580,17 @@ class GpsDashboardViewModel(application: Application) : AndroidViewModel(applica
         } else {
             true
         }
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoringBattery = runCatching {
+            pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: true
+        }.getOrDefault(true)
         return PermissionStatus(
             hasFineLocation = fineGranted,
             hasAnyLocation = fineGranted || coarseGranted,
             hasOverlayPermission = overlayGranted,
             hasNotificationPermission = notifGranted,
-            requiresNotificationPermission = notifRequired
+            requiresNotificationPermission = notifRequired,
+            isIgnoringBatteryOptimizations = ignoringBattery
         )
     }
 

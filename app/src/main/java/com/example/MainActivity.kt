@@ -4,13 +4,16 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
@@ -37,6 +40,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.alert.SafetyAlertMonitor
 import com.example.ble.HeartRateRepository
+import com.example.gps.GpsForegroundService
 import com.example.gps.GpsRepository
 import com.example.overlay.FloatingGpsService
 import com.example.overlay.appRideClock
@@ -62,6 +66,20 @@ class MainActivity : ComponentActivity() {
     private val viewModel: GpsDashboardViewModel by viewModels()
     private var previousInterruptionFilter: Int? = null
     private var focusLockActiveState by mutableStateOf(false)
+    private var boundGpsService: GpsForegroundService? = null
+    private var isGpsServiceBound = false
+
+    private val gpsServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val localService = (service as? GpsForegroundService.LocalBinder)?.getService()
+            boundGpsService = localService
+            localService?.ensureLocationUpdatesActive()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            boundGpsService = null
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,6 +125,7 @@ class MainActivity : ComponentActivity() {
                 val speedUnit by viewModel.speedUnit.collectAsStateWithLifecycle()
                 val keepScreenOn by viewModel.keepScreenOn.collectAsStateWithLifecycle()
                 val autoFocusOnLaunch by viewModel.autoFocusOnLaunch.collectAsStateWithLifecycle()
+                val backgroundGpsKeepAlive by viewModel.backgroundGpsKeepAlive.collectAsStateWithLifecycle()
                 val overlayConfig by viewModel.overlayConfig.collectAsStateWithLifecycle()
                 val dashboardSpeedStyle by viewModel.dashboardSpeedStyle.collectAsStateWithLifecycle()
                 val safetyAlertConfig by viewModel.safetyAlertConfig.collectAsStateWithLifecycle()
@@ -219,6 +238,7 @@ class MainActivity : ComponentActivity() {
                     viewModel.refreshPermissions()
                     if (GpsRepository.hasLocationPermission(this)) {
                         GpsRepository.startTracking(applicationContext, ACTIVITY_CLIENT_ID)
+                        syncBackgroundGpsForegroundService()
                     }
                 }
 
@@ -323,6 +343,7 @@ class MainActivity : ComponentActivity() {
                     themeMode = themeMode,
                     themePalette = themePalette,
                     autoFocusOnLaunch = autoFocusOnLaunch,
+                    backgroundGpsKeepAlive = backgroundGpsKeepAlive,
                     overlayConfig = overlayConfig,
                     safetyAlertConfig = safetyAlertConfig,
                     alertState = alertState,
@@ -352,6 +373,10 @@ class MainActivity : ComponentActivity() {
                     onSelectThemeMode = { mode -> viewModel.setThemeMode(mode) },
                     onSelectThemePalette = { palette -> viewModel.setThemePalette(palette) },
                     onToggleAutoFocusOnLaunch = { enabled -> viewModel.setAutoFocusOnLaunch(enabled) },
+                    onToggleBackgroundGpsKeepAlive = { enabled ->
+                        viewModel.setBackgroundGpsKeepAlive(enabled)
+                        syncBackgroundGpsForegroundService()
+                    },
                     onUpdateOverlayConfig = { transform ->
                         val applied = viewModel.updateOverlayConfig(transform)
                         if (!applied) {
@@ -461,9 +486,19 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
                         }
                     },
+                    onOpenBatterySettings = {
+                        openBatteryOptimizationSettings()
+                    },
                     onToggleOverlay = {
                         if (isOverlayRunning) {
                             FloatingGpsService.stop(this)
+                            if (GpsRepository.backgroundGpsKeepAlive.value &&
+                                GpsRepository.hasLocationPermission(this) &&
+                                !TrackRecorder.snapshot.value.isActive
+                            ) {
+                                GpsForegroundService.start(this)
+                                bindGpsForegroundService()
+                            }
                         } else {
                             handleStartOverlay(
                                 requestLocation = {
@@ -770,20 +805,60 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        FloatingGpsService.resumeInterruptedOverlay(this)
+        val restoredOverlay = FloatingGpsService.resumeInterruptedOverlay(this)
+        if (!restoredOverlay) {
+            syncBackgroundGpsForegroundService()
+        }
     }
 
     override fun onStop() {
         super.onStop()
+        unbindGpsForegroundService()
         viewModel.stopMotionSensors()
         GpsRepository.stopTracking(ACTIVITY_CLIENT_ID)
     }
 
     override fun onDestroy() {
+        unbindGpsForegroundService()
         restoreDndFilterIfSaved()
         viewModel.stopMotionSensors()
         GpsRepository.stopTracking(ACTIVITY_CLIENT_ID)
         super.onDestroy()
+    }
+
+    private fun syncBackgroundGpsForegroundService() {
+        val keepAliveEnabled = GpsRepository.backgroundGpsKeepAlive.value
+        val shouldRun = keepAliveEnabled &&
+            GpsRepository.hasLocationPermission(this) &&
+            !GpsRepository.isOverlayRunning.value &&
+            !TrackRecorder.snapshot.value.isActive
+        if (shouldRun) {
+            if (GpsForegroundService.start(this)) {
+                bindGpsForegroundService()
+            }
+        } else if (!keepAliveEnabled) {
+            unbindGpsForegroundService()
+            GpsForegroundService.stop(this)
+        }
+    }
+
+    private fun bindGpsForegroundService() {
+        if (isGpsServiceBound) {
+            boundGpsService?.ensureLocationUpdatesActive()
+            return
+        }
+        val intent = Intent(this, GpsForegroundService::class.java)
+        isGpsServiceBound = runCatching {
+            bindService(intent, gpsServiceConnection, Context.BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+    }
+
+    private fun unbindGpsForegroundService() {
+        if (isGpsServiceBound) {
+            runCatching { unbindService(gpsServiceConnection) }
+            isGpsServiceBound = false
+        }
+        boundGpsService = null
     }
 
     private fun enterFocusLockMode(showToast: Boolean) {
@@ -875,6 +950,21 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
                 }
             }
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }.onFailure {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+        }
     }
 
     private fun shareJsonUri(uri: Uri, sessionName: String, isPromptText: Boolean = false) {

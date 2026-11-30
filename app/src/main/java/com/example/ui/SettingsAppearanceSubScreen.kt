@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
@@ -64,13 +65,15 @@ internal fun SettingsAppearanceContent(
     speedUnit: SpeedUnit,
     keepScreenOn: Boolean,
     autoFocusOnLaunch: Boolean,
+    backgroundGpsKeepAlive: Boolean = true,
     onSelectThemePalette: (AppThemePalette) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectSpeedUnit: (SpeedUnit) -> Unit,
     dashboardSpeedStyle: DashboardSpeedStyle,
     onSelectDashboardSpeedStyle: (DashboardSpeedStyle) -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
-    onToggleAutoFocusOnLaunch: (Boolean) -> Unit
+    onToggleAutoFocusOnLaunch: (Boolean) -> Unit,
+    onToggleBackgroundGpsKeepAlive: (Boolean) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val previewDark = LocalHudDarkTheme.current
@@ -359,6 +362,17 @@ internal fun SettingsAppearanceContent(
                 checked = autoFocusOnLaunch,
                 testTag = "settings_switch_auto_focus",
                 onCheckedChange = onToggleAutoFocusOnLaunch
+            )
+
+            SettingsRowDivider()
+
+            SettingsToggleRow(
+                icon = Icons.Rounded.GpsFixed,
+                title = stringResource(R.string.settings_background_gps_title),
+                subtitle = stringResource(R.string.settings_background_gps_desc),
+                checked = backgroundGpsKeepAlive,
+                testTag = "settings_switch_background_gps_keep_alive",
+                onCheckedChange = onToggleBackgroundGpsKeepAlive
             )
         }
     }

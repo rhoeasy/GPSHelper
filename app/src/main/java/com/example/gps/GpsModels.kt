@@ -128,4 +128,32 @@ data class GpsData(
             return COMPASS_DIRECTIONS_ZH[index]
         }
     }
+
+    fun toLocationTelemetry(): LocationTelemetry = LocationTelemetry(
+        speedMps = speedMps,
+        altitudeMeters = displayAltitudeMeters ?: altitudeMeters,
+        headingDegrees = bearingDegrees,
+        hasFix = hasFix,
+        fixStatus = fixStatus,
+        accuracyMeters = accuracyMeters,
+        provider = provider,
+        lastUpdateElapsedRealtimeMs = lastUpdateElapsedRealtimeMs
+    )
 }
+
+/**
+ * Live navigation telemetry snapshot (speed, altitude, heading) produced by the Foreground
+ * Service via FusedLocationProviderClient + GNSS and exposed via StateFlow for the UI and
+ * Overlay layers.
+ */
+data class LocationTelemetry(
+    val speedMps: Float? = null,
+    val altitudeMeters: Double? = null,
+    val headingDegrees: Float? = null,
+    val hasFix: Boolean = false,
+    val fixStatus: GpsFixStatus = GpsFixStatus.SEARCHING,
+    val accuracyMeters: Float? = null,
+    val provider: String? = null,
+    val lastUpdateElapsedRealtimeMs: Long = 0L
+)
+

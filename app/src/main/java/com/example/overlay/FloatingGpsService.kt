@@ -23,8 +23,10 @@ import com.example.R
 import com.example.alert.SafetyAlertMonitor
 import com.example.ble.HeartRateRepository
 import com.example.ble.HeartRateState
+import com.example.gps.FusedLocationTracker
 import com.example.gps.GpsData
 import com.example.gps.GpsFixStatus
+import com.example.gps.GpsForegroundService
 import com.example.gps.GpsRepository
 import com.example.gps.SafetyAlertConfig
 import com.example.sensor.MotionSensorManager
@@ -57,6 +59,7 @@ class FloatingGpsService : Service() {
     private var overlayAttachRetry: Job? = null
     private var telemetryJob: Job? = null
     private var locationWatchdog: Job? = null
+    private var fusedLocationTracker: FusedLocationTracker? = null
     private var lastNotificationUpdateMs = 0L
     private var lastNotificationFixStatus: GpsFixStatus? = null
 
@@ -141,6 +144,7 @@ class FloatingGpsService : Service() {
                 context = this,
                 gForceFlow = MotionSensorManager.gForceData,
                 gpsFlow = GpsRepository.gpsData,
+                telemetryFlow = GpsForegroundService.locationTelemetry,
                 speedUnitFlow = GpsRepository.speedUnit,
                 heartRateFlow = HeartRateRepository.heartRateState,
                 overlayConfigFlow = GpsRepository.overlayConfig,
@@ -210,12 +214,23 @@ class FloatingGpsService : Service() {
             }
         }
 
-        GpsRepository.startTracking(applicationContext, CLIENT_ID)
+        // Pass the live foreground Service context (not applicationContext) so LocationManager
+        // and FusedLocationProviderClient attribute active high-accuracy GPS subscriptions directly
+        // to this location FGS.
+        GpsRepository.startTracking(this, CLIENT_ID)
+        if (fusedLocationTracker == null) {
+            fusedLocationTracker = FusedLocationTracker(this) { location ->
+                GpsRepository.onFusedLocationUpdate(location)
+            }
+        }
+        fusedLocationTracker?.start()
+        // Seamlessly take over foreground location ownership so we never show duplicate notifications.
+        GpsForegroundService.stopForHandover(this)
         if (locationWatchdog == null) {
             locationWatchdog = serviceScope.launch {
                 while (isActive) {
                     delay(5_000L)
-                    GpsRepository.recoverForegroundTracking(applicationContext, CLIENT_ID)
+                    GpsRepository.recoverForegroundTracking(this@FloatingGpsService, CLIENT_ID)
                 }
             }
         }
@@ -238,9 +253,20 @@ class FloatingGpsService : Service() {
         overlayController?.onConfigurationChanged()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (overlayController != null || isRecordingKeepAlive) {
+            Log.i(TAG, "App task removed while foreground location service is active; keeping GPS subscribed")
+            GpsRepository.recoverForegroundTracking(this, CLIENT_ID, force = true)
+            fusedLocationTracker?.renew()
+        }
+    }
+
     override fun onDestroy() {
         Log.i(TAG, "Foreground location service destroyed")
         serviceScope.cancel()
+        fusedLocationTracker?.stop()
+        fusedLocationTracker = null
         detachOverlay()
         isRecordingKeepAlive = false
         isForegroundStarted = false
@@ -374,6 +400,7 @@ class FloatingGpsService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
             .build()
@@ -399,13 +426,15 @@ class FloatingGpsService : Service() {
 
         fun start(context: Context): Boolean = requestStart(context, ACTION_START)
 
-        fun resumeInterruptedOverlay(context: Context) {
+        fun resumeInterruptedOverlay(context: Context): Boolean {
             val session = overlaySessionPrefs(context)
-            if (!session.getBoolean(KEY_RESTORE_OVERLAY, false) || !session.getBoolean(KEY_RESTORE_PENDING, false)) return
+            if (!session.getBoolean(KEY_RESTORE_OVERLAY, false) || !session.getBoolean(KEY_RESTORE_PENDING, false)) {
+                return false
+            }
             if (GpsRepository.isOverlayRunning.value || !Settings.canDrawOverlays(context) ||
                 !GpsRepository.hasLocationPermission(context)
-            ) return
-            requestStart(context, ACTION_RESUME_INTERRUPTED_OVERLAY)
+            ) return false
+            return requestStart(context, ACTION_RESUME_INTERRUPTED_OVERLAY)
         }
 
         private fun requestStart(context: Context, action: String): Boolean {

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsNotFixed
@@ -153,6 +154,7 @@ fun PermissionBannerCard(
     onRequestLocation: () -> Unit,
     onRequestOverlay: () -> Unit,
     onRequestNotification: () -> Unit,
+    onOpenBatterySettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
@@ -217,6 +219,18 @@ fun PermissionBannerCard(
                     buttonTag = "btn_request_notification",
                     isOptional = true,
                     onClick = onRequestNotification
+                )
+            }
+
+            if (!status.isIgnoringBatteryOptimizations) {
+                PermissionActionRow(
+                    icon = Icons.Rounded.BatteryChargingFull,
+                    title = stringResource(R.string.permission_battery_title),
+                    subtitle = stringResource(R.string.permission_battery_desc),
+                    actionLabel = stringResource(R.string.action_open_settings),
+                    buttonTag = "btn_request_battery_optimization",
+                    isOptional = true,
+                    onClick = onOpenBatterySettings
                 )
             }
         }
