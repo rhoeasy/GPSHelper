@@ -178,7 +178,6 @@ fun GpsHudAppShell(
     onRequestOverlayPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenLocationSettings: () -> Unit,
-    onOpenBatterySettings: () -> Unit = {},
     onToggleOverlay: () -> Unit,
     onOpenBlePicker: () -> Unit,
     onQuickReconnectBle: () -> Unit,
@@ -576,8 +575,7 @@ fun GpsHudAppShell(
                                             status = permissionStatus,
                                             onRequestLocation = onRequestLocationPermission,
                                             onRequestOverlay = onRequestOverlayPermission,
-                                            onRequestNotification = onRequestNotificationPermission,
-                                            onOpenBatterySettings = onOpenBatterySettings
+                                            onRequestNotification = onRequestNotificationPermission
                                         )
                                     }
 
@@ -710,8 +708,7 @@ fun GpsHudAppShell(
                                             status = permissionStatus,
                                             onRequestLocation = onRequestLocationPermission,
                                             onRequestOverlay = onRequestOverlayPermission,
-                                            onRequestNotification = onRequestNotificationPermission,
-                                            onOpenBatterySettings = onOpenBatterySettings
+                                            onRequestNotification = onRequestNotificationPermission
                                         )
                                     }
 

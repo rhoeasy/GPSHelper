@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -74,14 +73,10 @@ data class PermissionStatus(
     val hasAnyLocation: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val hasNotificationPermission: Boolean = true,
-    val requiresNotificationPermission: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
-    val isIgnoringBatteryOptimizations: Boolean = true
+    val requiresNotificationPermission: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 ) {
     val hasMissingPermissions: Boolean
-        get() = !hasFineLocation ||
-            !hasOverlayPermission ||
-            (requiresNotificationPermission && !hasNotificationPermission) ||
-            !isIgnoringBatteryOptimizations
+        get() = !hasFineLocation || !hasOverlayPermission || (requiresNotificationPermission && !hasNotificationPermission)
 }
 
 class GpsDashboardViewModel(application: Application) : AndroidViewModel(application) {
@@ -580,17 +575,12 @@ class GpsDashboardViewModel(application: Application) : AndroidViewModel(applica
         } else {
             true
         }
-        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val ignoringBattery = runCatching {
-            pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: true
-        }.getOrDefault(true)
         return PermissionStatus(
             hasFineLocation = fineGranted,
             hasAnyLocation = fineGranted || coarseGranted,
             hasOverlayPermission = overlayGranted,
             hasNotificationPermission = notifGranted,
-            requiresNotificationPermission = notifRequired,
-            isIgnoringBatteryOptimizations = ignoringBattery
+            requiresNotificationPermission = notifRequired
         )
     }
 

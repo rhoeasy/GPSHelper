@@ -695,10 +695,6 @@
     <string name="tracks_recording_active_label">录制中</string>
     <string name="dashboard_recording_active_pill">轨迹录制中 · 点击前往控制</string>
 
-    <!-- Background GPS Battery Optimization Guidance (Zero-Permission Settings Shortcut) -->
-    <string name="permission_battery_title">后台定位保活（电池无限制）</string>
-    <string name="permission_battery_desc">防止开启悬浮窗切到后台后，系统省电策略冻结定位导致无 GPS 信号</string>
-
     <!-- Dedicated Background GPS Foreground Service -->
     <string name="notification_bg_gps_channel_name">后台 GPS 定位保活</string>
     <string name="notification_bg_gps_channel_desc">保持应用切入后台时 GPS 信号持续更新而不被系统挂起</string>

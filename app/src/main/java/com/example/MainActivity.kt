@@ -486,9 +486,6 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
                         }
                     },
-                    onOpenBatterySettings = {
-                        openBatteryOptimizationSettings()
-                    },
                     onToggleOverlay = {
                         if (isOverlayRunning) {
                             FloatingGpsService.stop(this)
@@ -950,21 +947,6 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
                 }
             }
-    }
-
-    private fun openBatteryOptimizationSettings() {
-        runCatching {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        }.onFailure {
-            runCatching {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:$packageName")
-                    )
-                )
-            }
-        }
     }
 
     private fun shareJsonUri(uri: Uri, sessionName: String, isPromptText: Boolean = false) {
